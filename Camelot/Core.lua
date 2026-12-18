@@ -104,7 +104,7 @@ local function bracketDefaults(side, size)
 		TargetCount = true,
 		HealthBar = true,
 		HealthText = not big,
-		HealthColor = true,
+		HealthColor = false,
 		LowGlow = true,
 		Range = false,
 		Target = true,
@@ -169,8 +169,9 @@ function BGT:BuildClassTable()
 	wipe(self.classOrder)
 	local numSpecsFn = C_SpecializationInfo and C_SpecializationInfo.GetNumSpecializationsForClassID or GetNumSpecializationsForClassID
 	local specFn = C_SpecializationInfo and C_SpecializationInfo.GetSpecializationInfoForClassID or GetSpecializationInfoForClassID
-	local numClasses = (GetNumClasses and GetNumClasses()) or 13
-	for classID = 1, numClasses do
+	-- class IDs have gaps (druid is 11), so the class count is not the highest ID
+	local maxClassID = max(GetNumClasses and GetNumClasses() or 0, 13)
+	for classID = 1, maxClassID do
 		local info = C_CreatureInfo and C_CreatureInfo.GetClassInfo(classID)
 		if info and info.classFile then
 			local token = info.classFile
@@ -216,7 +217,7 @@ function BGT:BuildClassTable()
 end
 
 function BGT:ClassInfo(token)
-	return self.classes[token] or self.classes.WARRIOR or { color = { r = 0.7, g = 0.7, b = 0.7 }, coords = { 0, 1, 0, 1 }, specs = {}, specList = {} }
+	return self.classes[token] or { color = { r = 0.7, g = 0.7, b = 0.7 }, coords = { 0, 1, 0, 1 }, specs = {}, specList = {} }
 end
 
 -- ---------------------------------------------------------------------------
@@ -352,7 +353,7 @@ end
 function BGT:UpdateRoster()
 	if self.testMode then return end
 	local n = GetNumBattlefieldScores and GetNumBattlefieldScores() or 0
-	if n == 0 then return end
+	if issecretvalue(n) or n == 0 then return end
 	local rows = {}
 	local mine = self:MyNameKeys()
 	local myFaction
@@ -360,10 +361,10 @@ function BGT:UpdateRoster()
 		local info = C_PvP.GetScoreInfo(i)
 		if info then
 			local name, faction, class = info.name, info.faction, info.classToken
-			if name and name ~= "" and not issecretvalue(name) and not issecretvalue(faction) and not issecretvalue(class) then
+			if not issecretvalue(name) and not issecretvalue(faction) and not issecretvalue(class) and name and name ~= "" then
 				local spec = info.talentSpec
 				local secret = issecretvalue(spec)
-				tinsert(rows, { name = name, faction = faction, class = class or "WARRIOR", spec = spec, secret = secret })
+				tinsert(rows, { name = name, faction = faction, class = class or "UNKNOWN", spec = spec, secret = secret })
 				if (mine[name] or mine[stripRealm(name)]) and type(faction) == "number" then
 					myFaction = faction
 				end
@@ -404,6 +405,7 @@ function BGT:UpdateRoster()
 	end
 	self:UpdateBracket()
 	self:RebindAll()
+	for _, sideName in ipairs(SIDES) do self.Frames:UpdatePlaceholder(sideName) end
 	self:ApplyRoster()
 end
 
@@ -738,16 +740,42 @@ function BGT:ApplyLayout()
 	end
 end
 
-function BGT:InBattleground()
-	local ok, r = pcall(C_PvP.IsBattleground)
-	if ok and r then return true end
+local function plainCall(fn, ...)
+	if type(fn) ~= "function" then return nil end
+	local ok, value = pcall(fn, ...)
+	if not ok or issecretvalue(value) then return nil end
+	return value
+end
+
+function BGT:DetectionState()
 	local _, itype = IsInInstance()
-	return itype == "pvp"
+	local name, _, _, _, _, _, _, mapID = GetInstanceInfo()
+	if issecretvalue(itype) then itype = nil end
+	if issecretvalue(mapID) then mapID = nil end
+	return {
+		isBattleground = plainCall(C_PvP.IsBattleground),
+		isArena = plainCall(C_PvP.IsArena),
+		isPVPMap = plainCall(C_PvP.IsPVPMap),
+		isMatchActive = plainCall(C_PvP.IsMatchActive),
+		matchState = plainCall(C_PvP.GetActiveMatchState),
+		unitInBattleground = plainCall(UnitInBattleground, "player"),
+		instanceType = itype,
+		instanceName = name,
+		mapID = mapID,
+		knownMap = mapID ~= nil and BG_INFO[mapID] ~= nil,
+	}
+end
+
+function BGT:InBattleground()
+	local state = self:DetectionState()
+	if state.isArena == true or state.instanceType == "arena" then return false end
+	return state.isBattleground == true or state.instanceType == "pvp" or state.knownMap
+		or state.isPVPMap == true or state.unitInBattleground ~= nil
 end
 
 function BGT:CheckBattlefield()
 	if self.testMode then return end
-	if self:InBattleground() then
+	if self.forced or self:InBattleground() then
 		if not self.inMatch then self:EnterMatch() end
 	elseif self.inMatch then
 		self:LeaveMatch()
@@ -998,12 +1026,21 @@ BGT:SetScript("OnEvent", function(self, event, ...)
 		self.Frames:Init()
 		if self.Options then self.Options:Init() end
 	elseif event == "PLAYER_ENTERING_WORLD" then
-		C_Timer.After(1, function() BGT:CheckBattlefield() end)
+		for _, delay in ipairs({ 1, 3, 8 }) do
+			C_Timer.After(delay, function() BGT:CheckBattlefield() end)
+		end
 	elseif event == "ZONE_CHANGED_NEW_AREA" or event == "PVP_MATCH_STATE_CHANGED"
 		or event == "PVP_MATCH_ACTIVE" or event == "PVP_MATCH_INACTIVE" then
 		self:CheckBattlefield()
 	elseif event == "UPDATE_BATTLEFIELD_SCORE" then
-		if not self.inMatch then return end
+		if not self.inMatch then
+			local now = GetTime()
+			if now - (self.checkLast or 0) >= 1 then
+				self.checkLast = now
+				self:CheckBattlefield()
+			end
+			if not self.inMatch then return end
+		end
 		local now = GetTime()
 		if now - (self.scoreLast or 0) < SCORE_THROTTLE then return end
 		self.scoreLast = now
@@ -1030,25 +1067,104 @@ SlashCmdList.BGTARGETS = function(msg)
 	msg = strtrim(msg or "")
 	if msg == "diag" then
 		BGT:Diag()
+	elseif msg == "force" then
+		BGT.forced = not BGT.forced
+		print("|cffffff7fBGT:|r force", BGT.forced and "on" or "off")
+		BGT:CheckBattlefield()
 	elseif BGT.Options then
 		BGT.Options:Toggle()
 	end
 end
 
+BGT.errors = {}
+BGT.eventSeen = {}
+
+local function guard(where, handler, countEvents)
+	local function onError(err)
+		local text = tostring(err)
+		local entry = BGT.errors[where]
+		if not entry then
+			entry = { count = 0 }
+			BGT.errors[where] = entry
+		end
+		entry.count = entry.count + 1
+		entry.time = GetTime()
+		if entry.text ~= text then
+			entry.text = text
+			entry.stack = debugstack and debugstack(2, 4, 0) or ""
+			print("|cffffff7fBGT:|r |cffff4040error in " .. where .. ":|r " .. text)
+		end
+	end
+	return function(frame, arg1, ...)
+		if countEvents and type(arg1) == "string" then
+			local seen = BGT.eventSeen[arg1]
+			if not seen then
+				seen = { count = 0 }
+				BGT.eventSeen[arg1] = seen
+			end
+			seen.count = seen.count + 1
+			seen.time = GetTime()
+		end
+		xpcall(handler, onError, frame, arg1, ...)
+	end
+end
+
+BGT:SetScript("OnEvent", guard("core event", BGT:GetScript("OnEvent"), true))
+unitFrame:SetScript("OnEvent", guard("unit event", unitFrame:GetScript("OnEvent")))
+unitFrame:SetScript("OnUpdate", guard("unit update", unitFrame:GetScript("OnUpdate")))
+
 function BGT:Diag()
 	local P = function(...) print("|cffffff7fBGT:|r", ...) end
-	P("inMatch", self.inMatch, "bracket", self.bracket, "faction", self.myFaction, "test", self.testMode)
-	local ok, state = pcall(C_PvP.GetActiveMatchState)
-	P("matchState", ok and state, "scores", GetNumBattlefieldScores and GetNumBattlefieldScores())
-	local name, _, _, _, _, _, _, mapID = GetInstanceInfo()
-	P("instance", name, mapID, "known", BG_INFO[mapID] and BG_INFO[mapID].size, "flags", self:IsFlagBattleground(), "teamSize", self:DetectTeamSize())
+	local now = GetTime()
+	P("version", C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version"),
+		"options", self.opt ~= nil, "frames", self.Frames ~= nil and self.Frames.sides ~= nil and self.Frames.sides.Enemy ~= nil)
+	P("inMatch", self.inMatch, "forced", self.forced, "bracket", self.bracket, "faction", self.myFaction, "test", self.testMode,
+		"lockdown", InCombatLockdown())
+	local state = self:DetectionState()
+	P("detect:", self:InBattleground(), "| IsBattleground", state.isBattleground, "IsArena", state.isArena,
+		"IsPVPMap", state.isPVPMap, "IsMatchActive", state.isMatchActive, "matchState", state.matchState)
+	P("instance", state.instanceName, "type", state.instanceType, "map", state.mapID, "known", state.knownMap,
+		"UnitInBattleground", state.unitInBattleground, "flags", self:IsFlagBattleground(), "teamSize", self:DetectTeamSize())
+	if GetMaxBattlefieldID and GetBattlefieldStatus then
+		for i = 1, GetMaxBattlefieldID() do
+			local ok, status, mapName = pcall(GetBattlefieldStatus, i)
+			if ok and status and status ~= "none" then P("queue", i, status, mapName) end
+		end
+	end
+	local scores = GetNumBattlefieldScores and GetNumBattlefieldScores()
+	local secretScores = issecretvalue(scores)
+	P("scores", secretScores and "<secret>" or scores)
+	if not secretScores and scores and scores > 0 then
+		local info = C_PvP.GetScoreInfo(1)
+		if info then
+			local parts = {}
+			for _, field in ipairs({ "name", "faction", "classToken", "talentSpec" }) do
+				local value = info[field]
+				parts[#parts + 1] = field .. "=" .. (issecretvalue(value) and "<secret>" or tostring(value))
+			end
+			P("score row 1:", table.concat(parts, " "))
+		else
+			P("score row 1: nil")
+		end
+	end
 	if C_RestrictedActions and Enum.AddOnRestrictionType then
 		P("restriction pvp", C_RestrictedActions.IsAddOnRestrictionActive(Enum.AddOnRestrictionType.PvPMatch),
 			"combat", C_RestrictedActions.IsAddOnRestrictionActive(Enum.AddOnRestrictionType.Combat))
 	end
 	for _, sideName in ipairs(SIDES) do
 		local side = self.sides[sideName]
-		P(sideName, #side.list, "carrier", side.carrier and side.carrier.name, "leader", side.leader and side.leader.name)
+		local cfg = self.opt and self.opt[sideName] and self.opt[sideName][self.bracket]
+		local S = self.Frames and self.Frames.sides and self.Frames.sides[sideName]
+		local shownButtons = 0
+		if S then
+			for _, button in ipairs(S.buttons) do
+				if button:IsShown() then shownButtons = shownButtons + 1 end
+			end
+		end
+		P(sideName, "players", #side.list, "enabled", cfg and cfg.Enable, "frame shown", S and S.main:IsShown(),
+			"visible", S and S.main:IsVisible(), "buttons", shownButtons,
+			"pos", S and S.main:GetLeft() and format("%.0f,%.0f", S.main:GetLeft(), S.main:GetTop()) or "?",
+			"carrier", side.carrier and side.carrier.name, "leader", side.leader and side.leader.name)
 		for i, p in ipairs(side.list) do
 			if i <= 5 then
 				P(" ", i, p.name, p.class, p.specText and (p.specSecret and "spec:secret" or p.specText), "role", p.role, "units", p.unitCount, "tb", p.targetedBy)
@@ -1057,5 +1173,17 @@ function BGT:Diag()
 	end
 	local bound = 0
 	for _ in pairs(self.unitOwner) do bound = bound + 1 end
-	P("bound units", bound)
+	local pending = {}
+	for key, value in pairs(self.pending) do
+		if value then pending[#pending + 1] = key end
+	end
+	P("bound units", bound, "pending", #pending > 0 and table.concat(pending, ",") or "-",
+		"pending visible", self.Frames and self.Frames.pendingVisible ~= nil)
+	for event, seen in pairs(self.eventSeen) do
+		P(" event", event, "x" .. seen.count, format("%.0fs ago", now - seen.time))
+	end
+	for where, entry in pairs(self.errors) do
+		P("|cffff4040error|r", where, "x" .. entry.count, format("%.0fs ago", now - entry.time), entry.text)
+		if entry.stack and entry.stack ~= "" then P(" ", entry.stack) end
+	end
 end

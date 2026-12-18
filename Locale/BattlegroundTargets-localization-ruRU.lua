@@ -37,3 +37,4 @@ L["General Settings"] = "Общие настройки"
 L["Show Minimap-Button"] = "Отображать кнопку на мини-карте"
 
 L["click & move"] = "Нажмите & перемещайте"
+L["Waiting for player list"] = "Ожидание списка игроков"

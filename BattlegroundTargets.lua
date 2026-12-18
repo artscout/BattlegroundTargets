@@ -7034,7 +7034,7 @@ function BattlegroundTargets:IsBattleground()
 
 	inBattleground = true
 
-	print("reSizeCheck:", reSizeCheck, "#", currentBGMap, "#", "bgName:", bgName, "zoneName:", zoneName, "mapName:", mapName)
+	--print("reSizeCheck:", reSizeCheck, "#", currentBGMap, "#", "bgName:", bgName, "zoneName:", zoneName, "mapName:", mapName)
 
 	if currentBGMap then
 		reSizeCheck = 10

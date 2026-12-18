@@ -104,6 +104,9 @@ function Frames:AttachWidget(p, button)
 	if not w then
 		w = tremove(widgetPool) or createWidget()
 		p.widget = w
+		-- pooled bars keep the colour of their previous owner until health is known
+		local color = BGT:ClassInfo(p.class).color
+		w.bar:SetStatusBarColor(color.r, color.g, color.b)
 		w.bar:SetValue(1)
 		w.glow:SetAlpha(0)
 		w.pct:SetText("")
@@ -281,6 +284,18 @@ local function createSide(sideName)
 	local S = { name = sideName, main = main, buttons = {} }
 	for i = 1, MAX do S.buttons[i] = createButton(sideName, i, main) end
 
+	local placeholder = CreateFrame("Frame", nil, main)
+	placeholder:SetPoint("TOPLEFT")
+	placeholder.bg = placeholder:CreateTexture(nil, "BACKGROUND")
+	placeholder.bg:SetAllPoints()
+	placeholder.bg:SetColorTexture(0, 0, 0, 0.5)
+	placeholder.text = placeholder:CreateFontString(nil, "OVERLAY")
+	placeholder.text:SetPoint("CENTER")
+	placeholder.text:SetTextColor(0.7, 0.7, 0.7)
+	placeholder.text:SetText(L["Waiting for player list"])
+	placeholder:Hide()
+	S.placeholder = placeholder
+
 	local mover = CreateFrame("Button", nil, main)
 	mover:SetAllPoints()
 	mover:SetFrameLevel(main:GetFrameLevel() + 10)
@@ -380,6 +395,8 @@ function Frames:Layout(sideName)
 
 	S.main:SetScale(cfg.Scale)
 	S.main:SetSize(cols * W + (cols - 1) * cfg.Space, rows * H)
+	S.placeholder:SetSize(W, H)
+	S.placeholder.text:SetFont(FONT, fontSize, "OUTLINE")
 
 	for i = 1, MAX do
 		local b = S.buttons[i]
@@ -477,9 +494,17 @@ function Frames:SetMacro(b, p)
 	b:SetAttribute("macrotext2", "/targetexact " .. p.name .. (isFocus and "\n/clearfocus" or "\n/focus") .. "\n/targetlasttarget")
 end
 
+function Frames:UpdatePlaceholder(sideName)
+	local S = self.sides[sideName]
+	if not S then return end
+	local side = BGT.sides[sideName]
+	S.placeholder:SetShown(BGT.inMatch and not BGT.testMode and #side.list == 0)
+end
+
 function Frames:AssignButtons(side)
 	local S = self.sides[side.name]
 	if not S then return end
+	self:UpdatePlaceholder(side.name)
 	for i = 1, MAX do
 		local b = S.buttons[i]
 		local p = side.list[i]
@@ -612,6 +637,7 @@ function Frames:SetVisible(on, force)
 		local S = self.sides[sideName]
 		local show = on and (force or BGT:Cfg(sideName).Enable)
 		S.main:SetShown(show)
+		self:UpdatePlaceholder(sideName)
 	end
 end
 
